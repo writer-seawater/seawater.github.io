@@ -216,6 +216,19 @@ h1 .subtitle {
     border-radius: 6px;
 }
 
+/* 사진 줄 높이 (데스크톱만. 모바일은 아래 @media 규칙에서 세로로 쌓음)
+   글 HTML의 이미지에는 style="height: 300px;"이 직접 들어 있어서 !important로 덮어씀 */
+@media (min-width: 601px) {
+    /* 2장 줄: 크게 */
+    .image-row img {
+        height: 400px !important;
+    }
+    /* 3장 이상 줄: 세 번째 사진이 있는 줄만 골라 300px 유지 */
+    .image-row:has(> img:nth-child(3)) img {
+        height: 300px !important;
+    }
+}
+
 
 /* ==========================================================================
    푸터 (저작권 문구)
