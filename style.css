@@ -78,6 +78,55 @@ nav a:hover {
 
 
 /* ==========================================================================
+   카테고리 페이지 글 목록: 제목 ........ 날짜
+   ========================================================================== */
+.list-title,
+.list-date,
+.list-dots {
+    font-family: 'Inter', 'Noto Sans KR', sans-serif;
+}
+
+ul:has(.list-title) {
+    list-style: none;
+    padding: 0;
+}
+
+ul:has(.list-title) li {
+    margin: 10px 0;
+}
+
+ul:has(.list-title) a {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    text-decoration: none;
+    color: #333;
+}
+
+.list-title {
+    word-break: keep-all;              /* 긴 제목이 줄바꿈될 때 단어 중간에서 끊기지 않게 */
+}
+
+ul:has(.list-title) a:hover .list-title {
+    color: #03a87c;
+}
+
+.list-dots {
+    flex: 1;                           /* 제목과 날짜 사이 남는 폭을 전부 차지 */
+    min-width: 24px;
+    border-bottom: 2px dotted #c4cad1;  /* 회색 점선 */
+    transform: translateY(-4px);       /* 점선을 글자 아래쪽 대신 가운데쯤에 */
+}
+
+.list-date {
+    flex-shrink: 0;                    /* 날짜는 줄어들거나 줄바꿈되지 않음 */
+    color: #8b95a1;
+    font-size: 0.9em;
+    font-variant-numeric: tabular-nums; /* 숫자 폭을 같게 해서 날짜 끝이 가지런함 */
+}
+
+
+/* ==========================================================================
    메인 페이지 (index.html)
    ========================================================================== */
 section {
@@ -297,5 +346,13 @@ footer p {
 
     .post-image {
         margin: 24px auto;
+    }
+
+    .list-dots {
+        min-width: 12px;
+    }
+
+    .list-date {
+        font-size: 0.85em;
     }
 }

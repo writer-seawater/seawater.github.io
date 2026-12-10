@@ -1,0 +1,305 @@
+library(tidyverse)
+library(rvest)
+setwd('/Users/yongsangjo/programming/Blogging/')
+getwd()
+# 1. 모든 포스트 HTML 파일 경로 가져오기
+post_files <- list.files(path = "posts", pattern = "\\.html$", recursive = TRUE, full.names = TRUE)
+post_files
+
+# 2. 특정 HTML 파일 또는 posts 폴더 내 모든 HTML 파일의 이미지 문법 교체
+fix_obsidian_images_advanced <- function(html_path) {
+  content <- read_file(html_path)
+
+  # --------------------------------------------------------------------------
+  # 1. <p> 태그 안에 ![[ ... ]] 문법이 포함된 문단 블록 탐색 패턴
+  # --------------------------------------------------------------------------
+  p_image_block_pattern <- "<p>[^<]*!\\[\\[[\\s\\S]*?</p>"
+
+  # --------------------------------------------------------------------------
+  # 2. str_replace_all 콜백 실행 (벡터 길이 불일치 방지)
+  # --------------------------------------------------------------------------
+  updated_content <- str_replace_all(content, p_image_block_pattern, function(matched_paragraphs) {
+
+    # 💡 [핵심 수정]: matched_paragraphs가 여러 개(길이 >= 2) 들어오더라도
+    # 각각의 문단(single_p)을 1:1로 처리하여 동일한 개수의 결과를 반환합니다.
+    map_chr(matched_paragraphs, function(single_p) {
+
+      # ⓐ 문단 내 모든 옵시디언 이미지 파일명 추출
+      file_matches <- str_match_all(single_p, "!\\[\\[([^\\|\\]]+)")[[1]]
+
+      # 이미지 문법이 없으면 원본 그대로 반환
+      if (nrow(file_matches) == 0) {
+        return(single_p)
+      }
+
+      file_names <- file_matches[, 2] %>% str_trim()
+      image_count <- length(file_names)
+
+      # ⓑ 이미지 개수에 따른 HTML 태그 생성 분기
+      if (image_count == 1) {
+        # 단독 이미지 -> 일반 post-image 클래스 적용
+        single_name <- file_names[1]
+        return(paste0('<img src="../../images/', single_name, '" alt="', single_name, '" class="post-image">'))
+
+      } else {
+        # 2개 이상 연속 이미지 -> <div class="image-row"> 및 height 400px 인라인 스타일 적용
+        img_tags <- map_chr(file_names, function(name) {
+          paste0('        <img src="../../images/', name, '" alt="', name, '" style="height: 300px;">')
+        })
+
+        row_html <- paste0(
+          '<div class="image-row">\n',
+          paste(img_tags, collapse = "\n"),
+          '\n    </div>'
+        )
+        return(row_html)
+      }
+    })
+  })
+
+  # --------------------------------------------------------------------------
+  # 2-2. 부제목이 없는 글: 템플릿이 남긴 빈 부제목 자리를 제거
+  #   - 값이 비어 있는 <span class="subtitle"></span>
+  #   - 변수 치환이 안 되고 그대로 남은 <span class="subtitle">$subtitle$</span>
+  # --------------------------------------------------------------------------
+  updated_content <- str_replace_all(
+    updated_content,
+    '<span class="subtitle">\\s*(\\$subtitle\\$)?\\s*</span>',
+    ''
+  )
+
+  # --------------------------------------------------------------------------
+  # 3. 변경 사항이 있을 때만 파일 저장
+  # --------------------------------------------------------------------------
+  if (content != updated_content) {
+    write_file(updated_content, html_path)
+    cat("🖼️ 이미지 레이아웃 변환 완료:", html_path, "\n")
+  }
+}
+
+# posts 폴더 내 모든 포스트 HTML에 일괄 적용
+walk(post_files, fix_obsidian_images_advanced)
+
+# 3. 파일들을 돌며 정보(카테고리, 날짜, 제목, 첫 문단 요약) 수집하기
+post_data <- map_df(post_files, function(file) {
+
+  # 에러가 나도 스크립트 전체가 멈추지 않도록 tryCatch 방어막 설치
+  tryCatch({
+    html <- read_html(file)
+
+    # ⓐ 포스트 제목과 부제목 긁기
+    #   부제목은 <h1> 안의 <span class="subtitle">에 들어 있으므로,
+    #   제목은 <h1> 바로 아래의 글자(text node)만 모아서 만들고 부제목은 따로 읽는다.
+    h1_node <- html %>% html_node("h1")
+    title <- h1_node %>% html_nodes(xpath = "./text()") %>% html_text() %>% paste(collapse = "") %>% str_squish()
+    subtitle <- h1_node %>% html_node(".subtitle") %>% html_text(trim = TRUE)
+    if (is.na(subtitle)) subtitle <- ""
+
+    # ⓑ footer에서 날짜 정보 가져오기
+    date_nodes <- html %>% html_nodes(".meta-date .date") %>% html_text(trim = TRUE)
+    if(length(date_nodes) < 2) return(NULL)
+
+    # 🌟 [에러 해결책] 혹시 모를 앞뒤 공백이나 숨겨진 줄바꿈(\n)을 완벽히 청소
+    posted_date_raw <- str_trim(date_nodes[2])
+    posted_date_clean <- str_replace_all(posted_date_raw, "\\.", "-")
+
+    # 🌟 [안전장치] 글자 포맷이 맞는지 검사하고 날짜로 강제 변환
+    parsed_date <- as.Date(posted_date_clean, format="%Y-%m-%d")
+
+    # 만약 날짜 변환 결과가 빈값(NA)이라면 이 파일은 스킵합니다.
+    if (is.na(parsed_date)) {
+      cat("⚠️ 날짜 형식이 이상한 파일 발견되어 제외함:", file, " (데이터:", date_nodes[2], ")\n")
+      return(NULL)
+    }
+
+    # ⓒ 본문의 '맨 처음 나오는 문단(<p>)' 내용 긁어오기
+    summary_text <- html %>% html_node("p") %>% html_text(trim = TRUE)
+
+    # ⓓ 폴더명(경로) 분석해서 카테고리 맵핑하기
+    folder_name <- basename(dirname(file))
+    cat("파일 주소:", file, " -> 인식된 카테고리 폴더:", folder_name, "\n")
+    category <- switch(folder_name,
+                       "travel"     = "여행/Travel",
+                       "reflection" = "단상/Reflection",
+                       "science"    = "과학/Science",
+                       "daily"      = "일상/Daily",
+                       "일상/Daily")
+
+    # ⓔ 상대 경로 슬래시 정돈
+    clean_link <- str_replace_all(file, "\\\\", "/")
+
+    data.frame(
+      title = title,
+      subtitle = subtitle,
+      date = parsed_date,
+      category = category,
+      summary = summary_text,
+      link = clean_link,
+      stringsAsFactors = FALSE
+    )
+
+  }, error = function(e) {
+    # 💥 에러가 나면 어떤 파일에서 났는지 친절하게 터미널에 찍어주고 계속 진행합니다.
+    cat("❌ 에러 발생 파일:", file, "\n   내용:", e$message, "\n")
+    return(NULL)
+  })
+})
+post_data
+# 4. 발행일(Posted) 최신순 정렬 후 6개만 커트
+final_posts <- post_data %>%
+  arrange(desc(date)) %>%
+  head(6)
+final_posts
+# 5. 🌟 보내주신 피드 구조 완벽 재현하여 HTML 코드 조립하기
+html_articles <- map_chr(1:nrow(final_posts), function(i) {
+  formatted_date <- format(final_posts$date[i], "%Y.%m.%d")
+
+  # 부제목이 있으면 제목 오른쪽에 작은 글씨로 붙이고, 없으면 아무것도 붙이지 않음
+  subtitle_html <- if (nzchar(final_posts$subtitle[i])) {
+    paste0(' <span class="post-subtitle">', final_posts$subtitle[i], '</span>')
+  } else {
+    ''
+  }
+
+  paste0(
+    '        <article class="post-item">\n',
+    '            <a href="', final_posts$link[i], '" class="post-link">\n',
+    '                \n',
+    '                <div class="post-meta">\n',
+    '                    <span class="post-category">', final_posts$category[i], '</span>\n',
+    '                    <span class="post-date">', formatted_date, '</span>\n',
+    '                </div>\n',
+    '                \n',
+    '                <h3 class="post-title">', final_posts$title[i], subtitle_html, '</h3>\n',
+    '                \n',
+    '                <p class="post-summary">', final_posts$summary[i], '</p>\n',
+    '            </a>\n',
+    '        </article>'
+  )
+})
+html_content <- paste(html_articles, collapse = "\n")
+html_content
+# 5. 기존 index.html 업데이트하기
+index_html <- read_file("index.html")
+header_part <- str_split(index_html, "<!-- START-POST-LIST -->")[[1]][1]
+footer_part <- str_split(index_html, "<!-- END-POST-LIST -->")[[1]][2]
+header_part
+footer_part
+final_index <- paste0(
+  header_part,
+  "<!-- START-POST-LIST -->",
+  "\n",
+  html_content,
+  "\n",
+  "<!-- END-POST-LIST -->",
+  footer_part
+)
+
+write_file(final_index, "index.html")
+cat("Recent 6 posts are updated.\n")
+
+update_category_pages <- function() {
+
+  # ----------------------------------------------------------------------------
+  # 1단계: 포스트 파일 경로 목록 가져오기
+  # ----------------------------------------------------------------------------
+  post_files <- list.files(path = "posts", pattern = "\\.html$", recursive = TRUE, full.names = TRUE)
+
+  # ----------------------------------------------------------------------------
+  # 2단계: 각 파일을 순회하며 메타데이터 테이블 조립
+  # (purrr::map_dfr을 명시하여 패키지 누락 오류를 방지)
+  # ----------------------------------------------------------------------------
+  all_posts <- purrr::map_dfr(post_files, function(file) {
+    tryCatch({
+      html_doc <- rvest::read_html(file)
+
+      # ⓐ 제목 추출
+      # 부제목(<span class="subtitle">)을 제외하고 <h1> 바로 아래 글자만 제목으로 사용
+      title <- html_doc %>%
+        rvest::html_node("h1") %>%
+        rvest::html_nodes(xpath = "./text()") %>%
+        rvest::html_text() %>%
+        paste(collapse = "") %>%
+        stringr::str_squish()
+
+      # ⓑ 발행일(Posted) 추출
+      date_nodes <- html_doc %>%
+        rvest::html_nodes(".meta-date .date") %>%
+        rvest::html_text(trim = TRUE)
+
+      if (length(date_nodes) < 2) return(NULL)
+
+      posted_date <- stringr::str_trim(date_nodes[2]) %>%
+        stringr::str_replace_all("\\.", "-") %>%
+        as.Date(format = "%Y-%m-%d")
+
+      # ⓒ 부모 폴더명(카테고리명) 추출 (예: posts/travel -> "travel")
+      category_folder <- basename(dirname(file))
+
+      # ⓓ 상대 경로 표준화
+      clean_link <- stringr::str_replace_all(file, "\\\\", "/")
+      clean_link <- stringr::str_remove(clean_link, "^\\./")
+
+      data.frame(
+        title = title,
+        date = posted_date,
+        category = category_folder,
+        link = clean_link,
+        stringsAsFactors = FALSE
+      )
+    }, error = function(e) {
+      return(NULL)
+    })
+  })
+
+  # ----------------------------------------------------------------------------
+  # 3단계: 카테고리별 HTML 문서 갱신
+  # ----------------------------------------------------------------------------
+  categories <- c("travel", "science", "daily", "reflection")
+
+  purrr::walk(categories, function(cat_name) {
+    target_file <- paste0(cat_name, ".html")
+
+    if (!file.exists(target_file)) return(NULL)
+
+    cat_posts <- all_posts %>%
+      dplyr::filter(category == cat_name) %>%
+      dplyr::arrange(dplyr::desc(date))
+
+    if (nrow(cat_posts) == 0) return(NULL)
+
+    # <li> 태그 목록 조립
+    li_elements <- purrr::map_chr(1:nrow(cat_posts), function(i) {
+      paste0('        <li><a href="', cat_posts$link[i], '">', cat_posts$title[i], '</a></li>')
+    })
+    new_ul_content <- paste0("    <ul>\n", paste(li_elements, collapse = "\n"), "\n    </ul>")
+
+    # HTML 문서 내 <ul>...</ul> 치환
+    # 💡 [수정] <ul> 앞에 이미 있던 들여쓰기(공백/탭)까지 함께 매칭해서 지우고,
+    #    new_ul_content가 가진 들여쓰기 4칸으로 대체합니다.
+    #    그래서 실행할 때마다 공백이 4칸씩 쌓이던 문제가 사라지고,
+    #    이미 길어진 공백도 첫 실행 때 4칸으로 정리됩니다.
+    page_content <- readr::read_file(target_file)
+    updated_page <- stringr::str_replace(page_content, "[ \\t]*<ul>[\\s\\S]*?</ul>", new_ul_content)
+
+    readr::write_file(updated_page, target_file)
+    cat("📄 카테고리 페이지 업데이트 완료:", target_file, paste0("(", nrow(cat_posts), "개 글)\n"))
+  })
+}
+
+update_category_pages()
+
+# ------------------------------------------------------------
+# generate_sitemap.R
+# 블로그 저장소를 스캔해서 sitemap.xml을 자동 생성하는 스크립트
+# 새 글 포스팅 시 index.html/카테고리 페이지를 업데이트하는
+# 기존 R 스크립트 맨 끝에 source() 해서 같이 실행하면 됩니다.
+# ------------------------------------------------------------
+
+
+source("generate_sitemap.R")
+
+generate_sitemap(
+  root_dir = '/Users/yongsangjo/programming/Blogging/',              # main 폴더 (index.html이 있는 그 위치)
+  base_url = "https://writer-seawater.github.io"
+)
